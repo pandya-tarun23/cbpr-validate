@@ -92,3 +92,35 @@ they come from the ISO 20022 schema itself (`Max70Text`, `maxOccurs=7`).
 
 **What it would take.** Confirmation of the cap from the usage guidelines, then
 a registered rule plus a passing and an adversarial fixture.
+
+---
+
+## 5. Return charges in another currency are not converted
+
+**What.** When `CBPR-COR-003-RETURNED-LOWER` / `CBPR-RTN-003-RETURNED-LOWER`
+reconcile returned + ChrgsInf against the original, only charges in the
+returned currency are added up. A charge in another currency is counted and
+mentioned in the message ("1 charge(s) in other currencies not included"), not
+converted.
+
+**Why deferred.** Converting would need an FX rate the message does not carry,
+and the reconciliation is INFO either way (v1.3.0 return amount rules), so no
+verdict depends on it.
+
+**What it would take.** A rate source (or the rate from the message's own
+`XchgRate`, where present) and a decision on rounding tolerance - which falls
+under CLAUDE.md operating rule 3 and needs SME confirmation first.
+
+---
+
+## 6. `ExternalReturnReason1Code` snapshot is incomplete
+
+**What.** `codesets/data/iso20022_codesets.json` holds only `CURR`, `DNCL` and
+`CANC` for `ExternalReturnReason1Code`. Common real codes such as `AC01`,
+`AC04`, `AM05` and `MD06` therefore fail `CBPR-RTN-001` (ERROR).
+
+**Why deferred.** Found while building synthetic returns for the v1.3.0 amount
+rules; refreshing a code-set snapshot is a separate, data-only change.
+
+**What it would take.** Regenerate the snapshot from the published ISO 20022
+External Code Sets and add passing fixtures for a few common return codes.

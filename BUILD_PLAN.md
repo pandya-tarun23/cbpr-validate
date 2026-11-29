@@ -176,8 +176,8 @@ Implement each as a registered rule with a stable ID. Group + severity below. **
 **Returns (`returns.py`)** — pacs.004 usage rules
 - `CBPR-RTN-001` Return reason code ∈ ExternalReturnReason1Code — ERROR
 - `CBPR-RTN-002` Mandatory original-reference fields present (OrgnlMsgId, OrgnlEndToEndId, OrgnlTxId, OrgnlUETR, OrgnlInterbankSettlementAmt, OrgnlInterbankSettlementDt) — ERROR
-- `CBPR-RTN-003` Returned interbank settlement amount ≤ original interbank settlement amount, net of disclosed charges *(verify exact CBPR+ tolerance/charge-deduction rule)* — ERROR/WARN
-- `CBPR-RTN-004` Charges-deducted breakdown (`ChrgsInf`), if present, reconciles with original vs. returned amount — WARN
+- `CBPR-RTN-003-*` Returned interbank settlement amount vs the original amount the return quotes *(SME rules, v1.3.0)*: `-RETURNED-LOWER` charges deducted, states whether `ChrgsInf` reconciles — INFO; `-RETURNED-HIGHER` same-currency over-return — WARN; `-FX` different currencies — INFO
+- ~~`CBPR-RTN-004`~~ Retired in v1.3.0 (reconciliation is stated inside `CBPR-RTN-003-RETURNED-LOWER`); id reserved
 - `CBPR-RTN-005` Compensation/interest fields, if present, well-formed — INFO
 
 ---
@@ -190,7 +190,7 @@ Primary match key is always **UETR** (CBPR+ mandates it persist end-to-end acros
 
 - `CBPR-COR-001` **pacs.009 COV ↔ originating pacs.008** — match `UndrlygCstmrCdtTrf.PmtId.UETR` (in the COV's embedded underlying transaction) against the originating `pacs.008`'s `PmtId.UETR`. On match, cross-check settlement amount/currency and Dbtr/Cdtr consistency between the two.
 - `CBPR-COR-002` **pacs.002 ↔ pacs.008 (bidirectional)** — match `TxInfAndSts.OrgnlUETR` (falling back to `OrgnlTxId`/`OrgnlEndToEndId`) against the `pacs.008`'s `PmtId`. Direction (was the `pacs.008` sent by you or received by you) is passed explicitly via a `direction: outbound|inbound` parameter — the tool does not infer identity from BICs; see CLI below.
-- `CBPR-COR-003` **pacs.004 return ↔ original pacs.008** — match `OrgnlGrpInf`/`TxInf.OrgnlUETR` against the original `pacs.008`'s `PmtId.UETR`. On match, cross-check returned amount against original (feeds `CBPR-RTN-003`).
+- `CBPR-COR-003` **pacs.004 return ↔ original pacs.008** — match `OrgnlGrpInf`/`TxInf.OrgnlUETR` against the original `pacs.008`'s `PmtId.UETR`. On match, check the echo `OrgnlIntrBkSttlmAmt` equals the original exactly (`-ECHO-MISMATCH` ERROR, `-ECHO-ABSENT` INFO) and grade the returned amount against the actual original (`-RETURNED-LOWER` INFO, `-RETURNED-HIGHER` WARN, `-FX` INFO) - see v1.3.0 below.
 
 **Interface shape (Phase 5):**
 ```
@@ -464,6 +464,11 @@ Dockerfile, mkdocs site, README polish, badges, benchmark, TestPyPI → PyPI, ta
   `profile=` to the library, a `profile` field to `POST /validate`, `Finding.base_severity`, and the profile in
   all three reporters. `--fail-on` now accepts `warn` and `warning` on both commands.
   Deferred work is logged in `KNOWN_ISSUES.md`.
+- **v1.3.0** — **Return amount rules** (SME-specified). A lower returned amount is the normal
+  charges-deducted return, not a mismatch; the original-amount echo is now checked. `CBPR-COR-003` amount checks
+  split into `-ECHO-MISMATCH` (ERROR), `-ECHO-ABSENT`, `-RETURNED-LOWER`, `-FX` (INFO) and `-RETURNED-HIGHER`
+  (WARN); `CBPR-RTN-003` aligned to the same grading via the shared `rules/_return_amounts.py`; `CBPR-RTN-004`
+  retired. Behaviour change - see `CHANGELOG.md`.
 
 ---
 
