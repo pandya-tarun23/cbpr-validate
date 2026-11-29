@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-from decimal import Decimal
-
 from cbpr_validate.codesets.loader import is_valid
 from cbpr_validate.model.finding import Finding, Severity
 from cbpr_validate.model.payment import Payment
+from cbpr_validate.rules._return_amounts import grade_returned_amount
 from cbpr_validate.rules.registry import register
 
 
@@ -72,23 +71,25 @@ def cbpr_rtn_002_original_references(payment: Payment) -> list[Finding]:
 
 @register
 def cbpr_rtn_003_returned_amount(payment: Payment) -> list[Finding]:
-    """Returned interbank settlement amount vs original, net of charges - ERROR/WARN.
+    """Returned amount vs the original amount the return quotes - INFO/WARN.
 
-    CBPR+ requires the returned amount to equal the original interbank
-    settlement amount less any charges the returning agents deduct and disclose
-    in ChrgsInf. The *exact* permitted charge deduction / rounding tolerance is
-    not stated unambiguously in the public guideline material available for this
-    phase, so - rather than invent a numeric tolerance - we take the
-    CONSERVATIVE reading (same discipline as CBPR-ADDR-003):
+    Compares ``RtrdIntrBkSttlmAmt`` with this message's own
+    ``OrgnlIntrBkSttlmAmt``. Graded exactly as correlation grades it against
+    the real pacs.008 (see ``rules/_return_amounts.py``), so a message reads
+    the same whether you validate it alone or correlate it:
 
-      * returned > original  -> ERROR. A return may never settle for *more* than
-        the original; there is no interpretation under which this is valid.
-      * returned < original  -> the shortfall must be explained by disclosed
-        charges. If disclosed charges (ChrgsInf) do not account for it (or are
-        absent), we raise a WARN rather than assert a hard numeric tolerance.
-      * currency mismatch between returned and original -> ERROR.
+      * same currency, returned lower  -> CBPR-RTN-003-RETURNED-LOWER (INFO):
+        normal, the returning banks deduct their charges; the message says
+        whether ChrgsInf reconciles.
+      * same currency, returned higher -> CBPR-RTN-003-RETURNED-HIGHER (WARN):
+        unusual, review.
+      * different currencies           -> CBPR-RTN-003-FX (INFO): an FX return,
+        not directly comparable.
+      * same currency, equal           -> nothing.
 
-    The precise tolerance is intentionally NOT hard-coded; see the WARN branch.
+    Before 1.3.0 a higher amount and a currency difference were ERRORs and an
+    unreconciled shortfall a WARN. A missing original amount is not graded
+    here: ``CBPR-RTN-002`` already reports it as a mandatory field.
     """
     if not _is_return(payment):
         return []
@@ -96,104 +97,21 @@ def cbpr_rtn_003_returned_amount(payment: Payment) -> list[Finding]:
     returned = payment.returned_interbank_settlement_amount
     if original is None or returned is None:
         return []  # RTN-002 already flags missing original amount
-
-    findings: list[Finding] = []
-    if returned.currency != original.currency:
-        findings.append(
-            Finding(
-                rule_id="CBPR-RTN-003",
-                severity=Severity.ERROR,
-                message=(
-                    f"Returned amount currency {returned.currency} differs from original "
-                    f"{original.currency}"
-                ),
-                location="TxInf/RtrdIntrBkSttlmAmt",
-                remediation="Return in the original settlement currency",
-                spec_reference="CBPR+ Usage Guidelines - pacs.004 returned amount",
-            )
-        )
-        return findings
-
-    if returned.value > original.value:
-        findings.append(
-            Finding(
-                rule_id="CBPR-RTN-003",
-                severity=Severity.ERROR,
-                message=(
-                    f"Returned amount {returned.value} exceeds the original interbank "
-                    f"settlement amount {original.value}"
-                ),
-                location="TxInf/RtrdIntrBkSttlmAmt",
-                remediation="The returned amount must not exceed the original settlement amount",
-                spec_reference="CBPR+ Usage Guidelines - pacs.004 returned amount <= original",
-            )
-        )
-    elif returned.value < original.value:
-        disclosed = _total_charges(payment)
-        # Conservative: only accept the shortfall if disclosed charges account
-        # for it exactly. Any unexplained reduction is a WARN, not silently OK.
-        if disclosed is None or (returned.value + disclosed) != original.value:
-            findings.append(
-                Finding(
-                    rule_id="CBPR-RTN-003",
-                    severity=Severity.WARN,
-                    message=(
-                        f"Returned amount {returned.value} is less than the original "
-                        f"{original.value} but the difference is not fully explained by "
-                        f"disclosed charges"
-                    ),
-                    location="TxInf/RtrdIntrBkSttlmAmt",
-                    remediation=(
-                        "Disclose the deducted charges in ChrgsInf so the amounts reconcile"
-                    ),
-                    spec_reference=(
-                        "CBPR+ Usage Guidelines - pacs.004 returned amount net of charges"
-                    ),
-                )
-            )
-    return findings
+    return grade_returned_amount(
+        returned,
+        original,
+        payment.charges,
+        rule_prefix="CBPR-RTN-003",
+        label="the original amount quoted on this return",
+        spec_reference="CBPR+ Usage Guidelines - pacs.004 returned amount",
+    )
 
 
-def _total_charges(payment: Payment) -> Decimal | None:
-    if not payment.charges:
-        return None
-    total = Decimal("0")
-    seen = False
-    for charge in payment.charges:
-        if charge.amount is not None:
-            total += charge.amount.value
-            seen = True
-    return total if seen else None
-
-
-@register
-def cbpr_rtn_004_charges_reconcile(payment: Payment) -> list[Finding]:
-    """If ChrgsInf is present, it must reconcile original vs returned - WARN."""
-    if not _is_return(payment):
-        return []
-    original = payment.orgnl_interbank_settlement_amount
-    returned = payment.returned_interbank_settlement_amount
-    disclosed = _total_charges(payment)
-    if original is None or returned is None or disclosed is None:
-        return []
-    if returned.currency != original.currency:
-        return []  # currency mismatch handled by RTN-003
-    findings: list[Finding] = []
-    if returned.value + disclosed != original.value:
-        findings.append(
-            Finding(
-                rule_id="CBPR-RTN-004",
-                severity=Severity.WARN,
-                message=(
-                    f"ChrgsInf does not reconcile: returned {returned.value} + charges "
-                    f"{disclosed} != original {original.value}"
-                ),
-                location="TxInf/ChrgsInf",
-                remediation="Ensure returned amount + disclosed charges equals the original amount",
-                spec_reference="CBPR+ Usage Guidelines - pacs.004 ChrgsInf reconciliation",
-            )
-        )
-    return findings
+# CBPR-RTN-004 (ChrgsInf reconciliation, WARN) is RETIRED as of 1.3.0 and its
+# id is reserved, not reused. Whether returned + charges reconciles is now
+# stated inside CBPR-RTN-003-RETURNED-LOWER, which stays INFO either way: a
+# charges-deducted return is normal, so an unreconciled breakdown is
+# information for the reader, not a compliance warning.
 
 
 @register
