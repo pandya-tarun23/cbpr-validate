@@ -214,7 +214,14 @@ def test_match_junit() -> None:
 
 
 def test_match_junit_clean_pair_has_no_failures() -> None:
+    # A charges-deducted return carries an INFO since 1.3.0: a passing case, not a failure.
     root = ET.fromstring(match_to_junit(_match(PACS004, PACS008_CLEAN)))
+    assert not root.findall(".//failure")
+
+
+def test_match_junit_pair_with_no_mismatches_has_one_passing_case() -> None:
+    full_return = PACS004.replace(b">990.00<", b">1000.00<")  # returned == original
+    root = ET.fromstring(match_to_junit(_match(full_return, PACS008_CLEAN)))
     assert not root.findall(".//failure")
     assert root.findall(".//testcase")[0].attrib["name"] == "messages correlate cleanly"
 

@@ -15,6 +15,7 @@ from cbpr_validate.match import (
     UnsupportedPairError,
     correlate,
 )
+from cbpr_validate.model.finding import Severity
 from cbpr_validate.parsers.pacs002 import parse_pacs002
 from cbpr_validate.parsers.pacs004 import parse_pacs004
 from cbpr_validate.parsers.pacs008 import parse_pacs008
@@ -309,11 +310,16 @@ def test_cor002_unlinkable_pair_reports_no_shared_identifier() -> None:
 
 
 def test_cor003_clean_match() -> None:
+    # 990.00 returned + 10.00 EUR ChrgsInf against a 1000.00 original: the normal
+    # charges-deducted return. Since 1.3.0 that is an INFO, not silence.
     result = correlate(parse_pacs004(_pacs004()), parse_pacs008(PACS008))
     assert result.matched and result.is_consistent
     assert result.scenario is Scenario.RETURN
     assert result.match_key is MatchKey.UETR
-    assert result.mismatches == []
+    assert [(f.rule_id, f.severity) for f in result.mismatches] == [
+        ("CBPR-COR-003-RETURNED-LOWER", Severity.INFO)
+    ]
+    assert "reconciles to the original" in result.mismatches[0].message
 
 
 def test_cor003_wrong_uetr_is_not_a_match() -> None:
@@ -331,17 +337,21 @@ def test_cor003_misstated_original_amount_is_an_error() -> None:
     )
     assert result.matched
     assert not result.is_consistent
+    assert result.errors[0].rule_id == "CBPR-COR-003-ECHO-MISMATCH"
     assert result.errors[0].location == "TxInf/OrgnlTxRef/OrgnlIntrBkSttlmAmt"
 
 
-def test_cor003_returned_more_than_the_real_original_is_an_error() -> None:
+def test_cor003_returned_more_than_the_real_original_is_a_warning() -> None:
+    # Before 1.3.0 this was an ERROR. A same-currency over-return is unusual and
+    # worth review, but it does not break the link: still consistent.
     result = correlate(
         parse_pacs004(_pacs004(orgnl_amount="1000.00", returned_amount="1200.00")),
         parse_pacs008(PACS008),
     )
-    assert result.matched
-    locations = [f.location for f in result.errors]
-    assert "TxInf/RtrdIntrBkSttlmAmt" in locations
+    assert result.matched and result.is_consistent
+    assert [(f.rule_id, f.location) for f in result.warnings] == [
+        ("CBPR-COR-003-RETURNED-HIGHER", "TxInf/RtrdIntrBkSttlmAmt")
+    ]
 
 
 def test_cor003_skips_amount_checks_without_a_comparable_original() -> None:
