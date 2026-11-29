@@ -261,14 +261,13 @@ def test_validate_fail_on_warning_is_not_tripped_by_info(pacs008_clean: Path) ->
 
 
 def test_validate_fail_on_warning_trips_on_a_warning(tmp_path: Path) -> None:
-    # A pacs.004 whose returned amount is unexplained by disclosed charges:
-    # CBPR-RTN-003 WARN, no ERROR. Default gate passes it; --fail-on warning does not.
+    # A pacs.004 returning more than the original in the same currency:
+    # CBPR-RTN-003-RETURNED-HIGHER WARN, no ERROR. Default gate passes it;
+    # --fail-on warning does not.
     from tests.conftest import PACS004
 
     path = tmp_path / "warn.xml"
-    path.write_bytes(
-        PACS004.replace(b'<Amt Ccy="EUR">10.00</Amt>', b'<Amt Ccy="EUR">1.00</Amt>')
-    )
+    path.write_bytes(PACS004.replace(b">990.00<", b">1200.00<"))
     baseline = runner.invoke(app, ["validate", str(path), "--json"])
     payload = json.loads(baseline.stdout)
     assert payload["summary"]["ERROR"] == 0 and payload["summary"]["WARN"] >= 1

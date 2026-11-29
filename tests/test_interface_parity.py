@@ -131,6 +131,67 @@ def test_correlate_is_identical_across_interfaces(
     assert _api_correlate(a, b, direction) == library
 
 
+# --- v1.3.0 return amount rules: same verdict through every front door -------
+
+# PACS004 returns 990.00 EUR of a 1000.00 EUR pacs.008, with 10.00 EUR ChrgsInf.
+RETURN_CHARGES_DEDUCTED = PACS004
+RETURN_WRONG_ECHO = PACS004.replace(
+    b'<OrgnlIntrBkSttlmAmt Ccy="EUR">1000.00<', b'<OrgnlIntrBkSttlmAmt Ccy="EUR">1000.50<'
+)
+
+
+@pytest.mark.parametrize(
+    ("scenario", "message", "rule_id", "severity", "consistent", "exit_code"),
+    [
+        (
+            "wrong_echo", RETURN_WRONG_ECHO,
+            "CBPR-COR-003-ECHO-MISMATCH", "ERROR", False, 1,
+        ),
+        (
+            "charges_deducted", RETURN_CHARGES_DEDUCTED,
+            "CBPR-COR-003-RETURNED-LOWER", "INFO", True, 0,
+        ),
+    ],
+)
+def test_return_amount_rules_agree_across_interfaces(
+    scenario: str,
+    message: bytes,
+    rule_id: str,
+    severity: str,
+    consistent: bool,
+    exit_code: int,
+    tmp_path: Path,
+) -> None:
+    path_a = tmp_path / f"{scenario}_rtn.xml"
+    path_b = tmp_path / f"{scenario}_008.xml"
+    path_a.write_bytes(message)
+    path_b.write_bytes(PACS008_CLEAN)
+
+    library = _library_correlate(message, PACS008_CLEAN)
+    assert _cli_correlate(path_a, path_b) == library
+    assert _api_correlate(message, PACS008_CLEAN) == library
+
+    assert library["is_consistent"] is consistent
+    assert (rule_id, severity) in [(m["rule_id"], m["severity"]) for m in library["mismatches"]]
+    # The CLI gate follows consistency: only the ERROR case fails the build.
+    cli_text = runner.invoke(cli_app, ["match", str(path_a), str(path_b)])
+    assert cli_text.exit_code == exit_code
+    assert rule_id in cli_text.stdout
+
+
+def test_single_message_return_rule_agrees_across_interfaces(tmp_path: Path) -> None:
+    path = tmp_path / "charges_deducted.xml"
+    path.write_bytes(RETURN_CHARGES_DEDUCTED)
+
+    library = _library_validate(RETURN_CHARGES_DEDUCTED)
+    assert _cli_validate(path) == library
+    assert _api_validate(RETURN_CHARGES_DEDUCTED) == library
+    rtn003 = [f for f in library["findings"] if f["rule_id"].startswith("CBPR-RTN-003")]
+    assert [(f["rule_id"], f["severity"]) for f in rtn003] == [
+        ("CBPR-RTN-003-RETURNED-LOWER", "INFO")
+    ]
+
+
 @pytest.mark.parametrize(
     ("profile", "message", "compliant"),
     [

@@ -41,10 +41,14 @@ def _pacs004(
 """.encode()
 
 
-def test_rtn_clean_return_has_no_errors() -> None:
+def test_rtn_clean_return_has_no_errors_or_warnings() -> None:
+    # 990.00 returned + 10.00 charges against 1000.00: the normal charges-deducted
+    # return. Only an INFO from RTN-003 since 1.3.0; nothing at WARN or above.
     result = run_all(parse_pacs004(_pacs004()))
-    for rid in ("CBPR-RTN-001", "CBPR-RTN-002", "CBPR-RTN-003", "CBPR-RTN-004"):
-        assert not any(f.rule_id == rid for f in result.findings), rid
+    rtn = [f for f in result.findings if f.rule_id.startswith("CBPR-RTN-")]
+    assert [(f.rule_id, f.severity) for f in rtn] == [
+        ("CBPR-RTN-003-RETURNED-LOWER", Severity.INFO)
+    ]
 
 
 def test_rtn_001_fires_on_invalid_return_reason() -> None:
@@ -62,37 +66,68 @@ def test_rtn_002_fires_on_missing_original_reference() -> None:
     assert any("OrgnlEndToEndId" in f.message for f in rtn002)
 
 
-def test_rtn_003_fires_when_returned_exceeds_original() -> None:
-    result = run_all(parse_pacs004(_pacs004(orgnl_amt="1000.00", rtrd_amt="1200.00", charges="")))
-    rtn003 = [f for f in result.findings if f.rule_id == "CBPR-RTN-003"]
-    assert rtn003, "RTN-003 must fire when the returned amount exceeds the original"
-    assert all(f.severity == Severity.ERROR for f in rtn003)
+def _rtn003(xml: bytes) -> list[tuple[str, Severity]]:
+    findings = run_all(parse_pacs004(xml)).findings
+    return [(f.rule_id, f.severity) for f in findings if f.rule_id.startswith("CBPR-RTN-003")]
 
 
-def test_rtn_003_currency_mismatch_is_error() -> None:
+def _rtn003_message(xml: bytes) -> str:
+    findings = run_all(parse_pacs004(xml)).findings
+    (finding,) = [f for f in findings if f.rule_id.startswith("CBPR-RTN-003")]
+    return finding.message
+
+
+def test_rtn_003_equal_amounts_have_no_finding() -> None:
+    assert _rtn003(_pacs004(rtrd_amt="1000.00", charges="")) == []
+
+
+def test_rtn_003_lower_without_charges_is_info() -> None:
+    # Before 1.3.0: WARN (unexplained shortfall).
+    xml = _pacs004(rtrd_amt="990.00", charges="")
+    assert _rtn003(xml) == [("CBPR-RTN-003-RETURNED-LOWER", Severity.INFO)]
+    message = _rtn003_message(xml)
+    assert "lower than the original amount quoted on this return 1000.00 USD" in message
+    assert "No ChrgsInf provided" in message
+
+
+def test_rtn_003_lower_with_reconciling_charges_says_so() -> None:
+    message = _rtn003_message(_pacs004())
+    assert "Returned 990.00 + charges 10.00 = 1000.00 USD reconciles" in message
+
+
+def test_rtn_003_lower_with_unreconciled_charges_stays_info() -> None:
+    # Before 1.3.0: CBPR-RTN-004 WARN. Now the same fact, inside an INFO.
+    charges = '<ChrgsInf><Amt Ccy="USD">5.00</Amt></ChrgsInf>'
+    xml = _pacs004(rtrd_amt="990.00", charges=charges)
+    assert _rtn003(xml) == [("CBPR-RTN-003-RETURNED-LOWER", Severity.INFO)]
+    assert "does not reconcile" in _rtn003_message(xml)
+    assert "(difference 5.00 USD)" in _rtn003_message(xml)
+
+
+def test_rtn_003_higher_same_currency_is_warn() -> None:
+    # Before 1.3.0: ERROR.
+    xml = _pacs004(orgnl_amt="1000.00", rtrd_amt="1200.00", charges="")
+    assert _rtn003(xml) == [("CBPR-RTN-003-RETURNED-HIGHER", Severity.WARN)]
+    assert run_all(parse_pacs004(xml)).is_compliant
+
+
+def test_rtn_003_currency_difference_is_an_fx_return() -> None:
+    # Before 1.3.0: ERROR.
     xml = _pacs004(ccy="USD")
     xml = xml.replace(b'<RtrdIntrBkSttlmAmt Ccy="USD">', b'<RtrdIntrBkSttlmAmt Ccy="EUR">')
-    result = run_all(parse_pacs004(xml))
-    rtn003 = [f for f in result.findings if f.rule_id == "CBPR-RTN-003"]
-    assert rtn003
-    assert all(f.severity == Severity.ERROR for f in rtn003)
+    assert _rtn003(xml) == [("CBPR-RTN-003-FX", Severity.INFO)]
+    assert "FX return" in _rtn003_message(xml)
 
 
-def test_rtn_003_warns_on_unexplained_shortfall() -> None:
-    # returned < original but NO charges disclosed to explain the gap -> WARN
-    result = run_all(parse_pacs004(_pacs004(rtrd_amt="990.00", charges="")))
-    rtn003 = [f for f in result.findings if f.rule_id == "CBPR-RTN-003"]
-    assert rtn003
-    assert all(f.severity == Severity.WARN for f in rtn003)
+def test_rtn_003_skips_when_original_amount_missing() -> None:
+    # RTN-002 owns the missing mandatory field; RTN-003 does not pile on.
+    assert _rtn003(_pacs004(drop="OrgnlIntrBkSttlmAmt")) == []
 
 
-def test_rtn_004_fires_when_charges_do_not_reconcile() -> None:
-    # returned 990 + charges 5 != original 1000 -> WARN
+def test_rtn_004_is_retired() -> None:
     charges = '<ChrgsInf><Amt Ccy="USD">5.00</Amt></ChrgsInf>'
     result = run_all(parse_pacs004(_pacs004(rtrd_amt="990.00", charges=charges)))
-    rtn004 = [f for f in result.findings if f.rule_id == "CBPR-RTN-004"]
-    assert rtn004
-    assert all(f.severity == Severity.WARN for f in rtn004)
+    assert not any(f.rule_id == "CBPR-RTN-004" for f in result.findings)
 
 
 def test_rtn_005_fires_on_malformed_compensation() -> None:

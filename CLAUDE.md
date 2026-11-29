@@ -66,6 +66,11 @@ TestPyPI -> PyPI, tag v1.0.0).
 - The three interfaces share `parsers/parse.py`, `rules/registry.run_all` and
   `report/json_report`. Never reimplement parsing or formatting inside `cli.py`
   or `api/main.py` — `tests/test_interface_parity.py` will fail if you do.
+- **Return amount rules** (v1.3.0) are SME decisions: a lower returned amount is the
+  normal charges-deducted return (INFO, never a mismatch); only the echo
+  `OrgnlIntrBkSttlmAmt` must match the original exactly (ERROR). Over-return in
+  the same currency is WARN, a currency difference is an FX return (INFO).
+  `CBPR-RTN-004` is retired, its id reserved. Do not re-tighten these.
 - JUnit maps **only** ERROR to `<failure>`. WARN/INFO are passing cases, so a
   build fails exactly when the message is non-compliant.
 

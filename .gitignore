@@ -15,3 +15,5 @@ htmlcov/
 
 # Local learning notes
 learning_guide/
+
+.claude/settings.local.json

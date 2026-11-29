@@ -110,7 +110,10 @@ disagree with another about what a profile means. Applying a profile is idempote
 - `correlate(a, b, direction=None)` infers the scenario from the message-type pair (either argument order):
   - `CBPR-COR-001` pacs.009 COV ↔ originating pacs.008
   - `CBPR-COR-002` pacs.002 ↔ pacs.008 (`direction` **required** — identity is never inferred from BICs)
-  - `CBPR-COR-003` pacs.004 return ↔ original pacs.008
+  - `CBPR-COR-003` pacs.004 return ↔ original pacs.008. Amount checks carry their own sub-ids (v1.3.0):
+    the echo `OrgnlIntrBkSttlmAmt` must equal the original (`-ECHO-MISMATCH` ERROR, `-ECHO-ABSENT` INFO); the
+    returned amount is graded against the actual original by `rules/_return_amounts.py`, shared with
+    `CBPR-RTN-003` (`-RETURNED-LOWER` INFO, `-RETURNED-HIGHER` WARN, `-FX` INFO).
 - Primary match key is always **UETR**; `OrgnlTxId` / `OrgnlEndToEndId` are fallbacks only when a UETR is
   absent, and the result flags that fallback. Two UETRs that *disagree* are a real non-match, never a reason
   to try a weaker key.

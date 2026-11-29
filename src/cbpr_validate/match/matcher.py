@@ -27,6 +27,7 @@ from cbpr_validate.match.result import (
 )
 from cbpr_validate.model.finding import Finding, Severity
 from cbpr_validate.model.payment import Amount, Payment
+from cbpr_validate.rules._return_amounts import grade_returned_amount
 
 _SPEC_COV = (
     "CBPR+ Usage Guidelines - pacs.009 COV cover of an underlying "
@@ -35,6 +36,7 @@ _SPEC_COV = (
 _SPEC_STATUS = "CBPR+ Usage Guidelines - pacs.002 original references (OrgnlUETR/OrgnlTxId)"
 _SPEC_RETURN = "CBPR+ Usage Guidelines - pacs.004 original references and returned amount"
 _SPEC_UETR = "CBPR+ Usage Guidelines - UETR persists end-to-end across the payment lifecycle"
+_ECHO_LOCATION = "TxInf/OrgnlTxRef/OrgnlIntrBkSttlmAmt"
 
 
 class UnsupportedPairError(ValueError):
@@ -323,14 +325,23 @@ def _correlate_status(
 def _check_returned_amount(rtn: Payment, original: Payment) -> list[Finding]:
     """Cross-check the pacs.004's amounts against the *actual* original.
 
-    ``CBPR-RTN-003`` already checks returned <= original using the amounts the
-    return itself declares. The cross-message value-add here is checking those
-    declared amounts against the pacs.008 they claim to return - a return can be
-    internally consistent and still misstate the original.
+    Two separate questions, each with its own rule id:
+
+    1. The echo. ``OrgnlIntrBkSttlmAmt`` on the return must equal the original
+       pacs.008's ``IntrBkSttlmAmt`` exactly (amount and currency). A wrong echo
+       means the return references the wrong payment or was built incorrectly:
+       ``CBPR-COR-003-ECHO-MISMATCH`` (ERROR). No echo at all is
+       ``CBPR-COR-003-ECHO-ABSENT`` (INFO) - only the returned amount can then
+       be compared.
+    2. The returned amount, always against the *actual* original amount (never
+       against the echo, which may itself be wrong). Graded by
+       :func:`grade_returned_amount`: lower is normal (charges deducted, INFO),
+       higher in the same currency is unusual (WARN), a different currency is
+       an FX return (INFO).
 
     Only compares against the pacs.008's interbank settlement amount; if the
-    original does not carry one there is nothing like-for-like to compare an
-    ``OrgnlIntrBkSttlmAmt`` with, and we emit nothing rather than guess.
+    original does not carry one there is nothing like-for-like to compare with,
+    and we emit nothing rather than guess.
     """
     actual = original.interbank_settlement_amount
     if actual is None:
@@ -338,42 +349,49 @@ def _check_returned_amount(rtn: Payment, original: Payment) -> list[Finding]:
 
     findings: list[Finding] = []
     declared = rtn.orgnl_interbank_settlement_amount
-    if declared is not None and (
-        declared.currency != actual.currency or declared.value != actual.value
-    ):
+    if declared is None:
         findings.append(
             Finding(
-                rule_id="CBPR-COR-003",
+                rule_id="CBPR-COR-003-ECHO-ABSENT",
+                severity=Severity.INFO,
+                message=(
+                    "Original amount echo not provided (no OrgnlIntrBkSttlmAmt); only the "
+                    "returned amount could be compared with the original payment"
+                ),
+                location=_ECHO_LOCATION,
+                remediation=(
+                    "Populate OrgnlIntrBkSttlmAmt from the original pacs.008 so the "
+                    "return can be fully reconciled"
+                ),
+                spec_reference=_SPEC_RETURN,
+            )
+        )
+    elif declared.currency != actual.currency or declared.value != actual.value:
+        findings.append(
+            Finding(
+                rule_id="CBPR-COR-003-ECHO-MISMATCH",
                 severity=Severity.ERROR,
                 message=(
-                    f"OrgnlIntrBkSttlmAmt on the return ({declared.value} "
-                    f"{declared.currency}) does not match the original pacs.008 "
-                    f"({actual.value} {actual.currency})"
+                    f"Original amount echo does not match the original payment: "
+                    f"OrgnlIntrBkSttlmAmt on the return is {declared.value} "
+                    f"{declared.currency}, the original pacs.008 settled {actual.value} "
+                    f"{actual.currency}"
                 ),
-                location="TxInf/OrgnlTxRef/OrgnlIntrBkSttlmAmt",
+                location=_ECHO_LOCATION,
                 remediation="Quote the original settlement amount exactly as it was sent",
                 spec_reference=_SPEC_RETURN,
             )
         )
 
     returned = rtn.returned_interbank_settlement_amount
-    if (
-        returned is not None
-        and returned.currency == actual.currency
-        and returned.value > actual.value
-    ):
-        findings.append(
-            Finding(
-                rule_id="CBPR-COR-003",
-                severity=Severity.ERROR,
-                message=(
-                    f"Returned amount {returned.value} {returned.currency} exceeds the "
-                    f"original pacs.008 settlement amount {actual.value} {actual.currency}"
-                ),
-                location="TxInf/RtrdIntrBkSttlmAmt",
-                remediation="A return may never settle for more than the original payment",
-                spec_reference=_SPEC_RETURN,
-            )
+    if returned is not None:
+        findings += grade_returned_amount(
+            returned,
+            actual,
+            rtn.charges,
+            rule_prefix="CBPR-COR-003",
+            label="the original",
+            spec_reference=_SPEC_RETURN,
         )
     return findings
 

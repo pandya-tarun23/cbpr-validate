@@ -155,6 +155,31 @@ Matching is always keyed on **UETR** first (CBPR+ mandates it persist end-to-end
 that is flagged. For `pacs.002 ↔ pacs.008` the caller must pass
 `direction="outbound" | "inbound"` — the tool never infers identity from BICs.
 
+### Return amounts (pacs.004 ↔ pacs.008), since 1.3.0
+
+Banks normally deduct their charges and return the rest, so a **lower returned
+amount is normal, not a mismatch**. What must match exactly is the return's
+*echo* of the original amount. Each case has its own stable rule id:
+
+| Case | Rule id | Severity |
+| --- | --- | --- |
+| `OrgnlIntrBkSttlmAmt` present and differs from the original `IntrBkSttlmAmt` (amount or currency) | `CBPR-COR-003-ECHO-MISMATCH` | ERROR |
+| `OrgnlIntrBkSttlmAmt` absent - only the returned amount can be compared | `CBPR-COR-003-ECHO-ABSENT` | INFO |
+| Same currency, returned equal to original | - | none |
+| Same currency, returned lower - charges deducted. If `ChrgsInf` is present, the message says whether returned + charges (same currency) reconciles to the original, and shows the difference if not | `CBPR-COR-003-RETURNED-LOWER` | INFO |
+| Same currency, returned higher - unusual, review | `CBPR-COR-003-RETURNED-HIGHER` | WARN |
+| Returned currency differs from original - FX return, not directly comparable | `CBPR-COR-003-FX` | INFO |
+
+The returned amount is always compared with the **actual** original amount,
+never with the echo. `is_consistent` is false only when there is an ERROR, so a
+normal charges-deducted return is consistent. `CBPR-COR-003` itself still
+reports a broken link and mis-echoed references (OrgnlMsgId, OrgnlTxId,
+OrgnlEndToEndId).
+
+Validating a single pacs.004 applies the same grading to the returned amount
+against the original amount the return quotes: `CBPR-RTN-003-RETURNED-LOWER`
+(INFO), `CBPR-RTN-003-RETURNED-HIGHER` (WARN), `CBPR-RTN-003-FX` (INFO).
+
 v1 is deliberately **pairwise and stateless**: you supply the two messages to
 compare. A stateful message store is v2 (see BUILD_PLAN §12).
 
@@ -243,7 +268,7 @@ guidelines are the bar.
 | Codes | `CBPR-COD-001..004` |
 | Amounts | `CBPR-AMT-001..003` |
 | Agents / COV | `CBPR-AGT-001` (WARN), `CBPR-AGT-002` (ERROR), `CBPR-AGT-003` (INFO) |
-| Returns (pacs.004) | `CBPR-RTN-001/002/003` (ERROR/WARN), `CBPR-RTN-004` (WARN), `CBPR-RTN-005` (INFO) |
+| Returns (pacs.004) | `CBPR-RTN-001/002` (ERROR), `CBPR-RTN-003-RETURNED-LOWER` (INFO), `CBPR-RTN-003-RETURNED-HIGHER` (WARN), `CBPR-RTN-003-FX` (INFO), `CBPR-RTN-005` (INFO). `RTN-004` retired in 1.3.0 - see [Return amounts](#return-amounts-pacs004--pacs008-since-130) |
 
 ## Correlation scenarios
 
@@ -251,7 +276,7 @@ guidelines are the bar.
 | --- | --- | --- | --- |
 | COV | `CBPR-COR-001` | pacs.009 COV ↔ originating pacs.008 | `UndrlygCstmrCdtTrf` UETR |
 | Status | `CBPR-COR-002` | pacs.002 ↔ pacs.008 (bidirectional, `direction` required) | `OrgnlUETR` |
-| Return | `CBPR-COR-003` | pacs.004 ↔ original pacs.008 | `OrgnlUETR` |
+| Return | `CBPR-COR-003`, amounts `CBPR-COR-003-*` | pacs.004 ↔ original pacs.008 | `OrgnlUETR` |
 
 ## Verification
 
